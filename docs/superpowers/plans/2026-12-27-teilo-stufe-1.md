@@ -33,28 +33,28 @@ interface Model { parts: Part[]; colors: string[]; notes: string[] } // colors[s
 ```
 
 ### Task 1: Paint codes — `core/paint.ts`, `tests/paint.test.ts`
-- [ ] `decodePaint(code: string): Leaf[]` with leaves as barycentric corners and state; `encodeSlot(n: number): string`
-- [ ] `conform(pos, tri, codes): {pos, tri, paint}` subdivides and removes T-junctions
-- [ ] Tests: "4"->1, "8"->2, "0C"->3, "DC"->16; every split kind keeps area; closed cube with one split triangle stays closed
+- [x] `decodePaint(code: string): Leaf[]` with leaves as barycentric corners and state; `encodeSlot(n: number): string`
+- [x] `conform(pos, tri, codes): {pos, tri, paint}` subdivides and removes T-junctions
+- [x] Tests: "4"->1, "8"->2, "0C"->3, "DC"->16; every split kind keeps area; closed cube with one split triangle stays closed
 
 ### Task 2: Reading — `core/read3mf.ts`, `core/readMesh.ts`, `tests/read.test.ts`
-- [ ] `readModel(name: string, data: Uint8Array): Model`; errors are `TeiloError` with German text
-- [ ] Tests: units, nested components, `p:path`, mirrored transform, part extruder, Bambu and Prusa paint, colorgroup, basematerials, binary STL whose header starts with "solid", ASCII STL, OBJ with n-gons and negative indices, broken files
+- [x] `readModel(name: string, data: Uint8Array): Model`; errors are `TeiloError` with German text
+- [x] Tests: units, nested components, `p:path`, mirrored transform, part extruder, Bambu and Prusa paint, colorgroup, basematerials, binary STL whose header starts with "solid", ASCII STL, OBJ with n-gons and negative indices, broken files
 
 ### Task 3: Writing — `core/write.ts`, `tests/write.test.ts`
-- [ ] `write3mf(parts, colors): Uint8Array`, `writeStl(part): Uint8Array`
-- [ ] Tests: round trip keeps part count, names, slots, triangle paint
+- [x] `write3mf(parts, colors): Uint8Array`, `writeStl(part): Uint8Array`
+- [x] Tests: round trip keeps part count, names, slots, triangle paint
 
 ### Task 4: Solids — `core/solid.ts`, `tests/solid.test.ts`
-- [ ] `toSolid(part)`, `cutPart(part, normal, offset): Part[]`, `splitByColor(part, {base, depth, clearance}): Part[]`, `slotAreas(part)`
-- [ ] Repair: weld, drop degenerate faces, orient, fill holes, else `TeiloError`
-- [ ] Tests: closed results, volume conserved to 0.1 %, thin wall, cube with one coloured face, three colours meeting, vertex-touching patches, clearance reduces volume, cut keeps paint and gives caps the part slot
+- [x] `toSolid(part)`, `cutPart(part, normal, offset): Part[]`, `splitByColor(part, {base, depth, clearance}): Part[]`, `slotAreas(part)`
+- [x] Repair: weld, drop degenerate faces, orient, fill holes, else `TeiloError`
+- [x] Tests: closed results, volume conserved to 0.1 %, thin wall, cube with one coloured face, three colours meeting, vertex-touching patches, clearance reduces volume, cut keeps paint and gives caps the part slot
 
 ### Task 5: Worker, history, UI — `worker.ts`, `history.ts`, `viewer.ts`, `main.ts`, `style.css`, `index.html`
-- [ ] Undo/redo limited by bytes; cancel terminates the worker and keeps the model
-- [ ] Playwright run at 412x1000 and 900x1000 through open -> split -> cut -> undo -> save
+- [x] Undo/redo limited by bytes; cancel terminates the worker and keeps the model
+- [x] Playwright run at 412x1000 and 900x1000 through open -> split -> cut -> undo -> save
 
 ### Task 6: Android shell and build — `android/`, `.github/workflows/apk.yml`
-- [ ] Open dialog, VIEW/SEND intents, save dialog, share sheet, no recreate on fold/unfold
-- [ ] CI runs tests, builds the APK and fails if INTERNET permission is present
-- [ ] Licences page generated from the bundled packages
+- [x] Open dialog, VIEW/SEND intents, save dialog, share sheet, no recreate on fold/unfold
+- [x] CI runs tests, builds the APK and fails if INTERNET permission is present
+- [x] Licences page generated from the bundled packages

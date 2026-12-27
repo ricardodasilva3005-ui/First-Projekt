@@ -1,6 +1,6 @@
 # Teilo – Bauplan
 
-Status: Entwurf, wartet auf Freigabe
+Status: freigegeben am 27.12.2026
 Mit (Vorschlag) markierte Punkte sind Entscheidungen von Claude und noch nicht bestätigt.
 
 ## Worum es geht
