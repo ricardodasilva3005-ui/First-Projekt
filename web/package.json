@@ -4,12 +4,14 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/licenses.mjs && vite",
     "test": "vitest run",
     "check": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build"
+    "build": "node scripts/licenses.mjs && tsc --noEmit && vite build",
+    "e2e": "vite build --logLevel error && vitest run --config vitest.e2e.ts"
   },
   "dependencies": {
+    "@fontsource/barlow": "^6.0.1",
     "fflate": "^0.8.4",
     "manifold-3d": "^4.0.0",
     "three": "^0.188.0"

@@ -1,0 +1,9 @@
+<resources>
+    <color name="bed">#C5D0D1</color>
+    <color name="petrol">#0B5A63</color>
+    <style name="Teilo" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bed</item>
+        <item name="android:colorAccent">@color/petrol</item>
+        <item name="android:colorPrimary">@color/petrol</item>
+    </style>
+</resources>

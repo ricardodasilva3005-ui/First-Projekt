@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from 'vitest';
-import { cutPart, initSolid, slotAreas, splitByColor } from '../src/core/solid';
+import { cutPart, initSolid, splitByColor } from '../src/core/solid';
+import { slotAreas } from '../src/core/area';
 import { Part, TeiloError } from '../src/core/types';
 import { bounds } from '../src/core/mesh';
 import { cube, openEdges, sphere, volume } from './helpers';

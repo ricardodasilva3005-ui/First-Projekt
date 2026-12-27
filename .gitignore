@@ -6,3 +6,4 @@ local.properties
 *.jks
 *.keystore
 android/app/src/main/assets/web/
+web/public/lizenzen.txt
