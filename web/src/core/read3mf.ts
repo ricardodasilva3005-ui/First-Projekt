@@ -17,7 +17,7 @@ interface Obj {
   painted: boolean; colored: boolean;
   components: { path: string; id: string; mat: Mat }[];
 }
-interface Doc { objects: Map<string, Obj>; items: { path: string; id: string; mat: Mat }[]; palettes: Map<string, string[]>; scale: number }
+interface Doc { objects: Map<string, Obj>; items: { path: string; id: string; mat: Mat }[]; palettes: Map<string, (string | undefined)[]>; textured: boolean; scale: number }
 interface Volume { name?: string; extruder?: number; skip: boolean; first: number; last: number }
 interface Settings { name?: string; extruder?: number; parts: Map<string, Volume>; volumes: Volume[] }
 
@@ -41,8 +41,8 @@ const slotOf = (v: string | undefined) => { const n = parseInt(v ?? '', 10); ret
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
 
 function parseModel(xml: string): Doc {
-  const d: Doc = { objects: new Map(), items: [], palettes: new Map(), scale: 1 };
-  let o: Obj | undefined, palette: string[] | undefined;
+  const d: Doc = { objects: new Map(), items: [], palettes: new Map(), textured: false, scale: 1 };
+  let o: Obj | undefined, palette: (string | undefined)[] | undefined, layers: (string | undefined)[][] = [];
   scanXml(xml, (name, a) => {
     switch (name) {
       case 'vertex':
@@ -67,12 +67,23 @@ function parseModel(xml: string): Doc {
       case 'component': o?.components.push({ path: a.path ?? '', id: a.objectid, mat: mat(a.transform) }); break;
       case 'item': if (a.printable !== '0') d.items.push({ path: a.path ?? '', id: a.objectid, mat: mat(a.transform) }); break;
       case 'basematerials': case 'colorgroup': d.palettes.set(a.id, (palette = [])); break;
+      case 'texture2dgroup': d.textured = true; break;
+      // Several properties per corner: the last one that is a colour wins, as it lies on top.
+      case 'multiproperties':
+        layers = (a.pids ?? '').trim().split(/\s+/).map((id) => d.palettes.get(id) ?? []);
+        d.palettes.set(a.id, (palette = []));
+        break;
+      case 'multi': {
+        const at = (a.pindices ?? '').trim().split(/\s+/);
+        palette?.push(layers.map((l, i) => l[+(at[i] || 0)]).filter((c) => c).pop());
+        break;
+      }
       case 'base': palette?.push(hex(a.displaycolor) ?? '#cccccc'); break;
       case 'color': palette?.push(hex(a.color) ?? '#cccccc'); break;
     }
   }, (name) => {
     if (name === 'object') o = undefined;
-    if (name === 'basematerials' || name === 'colorgroup') palette = undefined;
+    if (name === 'basematerials' || name === 'colorgroup' || name === 'multiproperties') palette = undefined;
   });
   return d;
 }
@@ -105,7 +116,7 @@ export function read3mf(name: string, data: Uint8Array): Model {
   try {
     zip = unzipSync(data, {
       filter: (f) => {
-        if (!/\.(model|config|rels)$/i.test(f.name)) return false;
+        if (!/\.(model|config|rels)$|custom_gcode_per_layer\.xml$/i.test(f.name)) return false;
         total += f.originalSize;
         if (total > MAX_BYTES) throw new TeiloError('Diese Datei ist zu groß für das Handy.');
         return true;
@@ -139,14 +150,16 @@ export function read3mf(name: string, data: Uint8Array): Model {
   const notes: string[] = [];
   const colors = readColors(text('Metadata/project_settings.config'), text('Metadata/Slic3r_PE.config'));
   const main = load(root);
-  const slicerFile = settings.size > 0 || colors.length > 0;
+  const filaments = colors.length;
 
-  // Files without slicer data: give every distinct colour a slot.
+  // Standard 3MF colours: use the filament that looks the same, otherwise the next free slot.
   const slots = new Map<string, number>();
   const slotForColor = (c: string) => {
     let s = slots.get(c);
     if (!s) {
-      if (slots.size < MAX_SLOT) { s = slots.size + 1; colors[s - 1] = c; }
+      const like = filaments ? nearest(c, colors.slice(0, filaments), 40) : 0;
+      if (like) s = like;
+      else if (colors.length < MAX_SLOT) s = colors.push(c);
       else {
         s = nearest(c, colors);
         if (!notes.includes(MANY)) notes.push(MANY);
@@ -172,12 +185,17 @@ export function read3mf(name: string, data: Uint8Array): Model {
     if (o.painted) {
       const c = conform(w.pos, w.tri, o.codes.slice(first, last + 1));
       mesh = c; paint = c.paint;
-    } else if (!slicerFile) {
+    } else {
       const own = o.pid !== undefined ? d.palettes.get(o.pid)?.[o.pindex] : undefined;
-      if (own) slot = slotForColor(own);
+      if (own && (slot === undefined || o.colored)) slot = slotForColor(own);
       if (o.colored) paint = Uint8Array.from(o.colors.slice(first, last + 1), (c) => (c ? slotForColor(c) : 0));
     }
     const det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    // One colour all over is the part's colour, not paint.
+    if (paint) {
+      const first = paint[0] || (slot ?? 1);
+      if (paint.every((x) => (x || (slot ?? 1)) === first)) { slot = first; paint = null; }
+    }
     const id = parts.length + 1;
     parts.push({ id, name: label || `Teil ${id}`, slot: slot ?? 1, visible: true, pos: mesh.pos, tri: det < 0 ? flip(mesh.tri) : mesh.tri, paint });
   };
@@ -204,11 +222,24 @@ export function read3mf(name: string, data: Uint8Array): Model {
   }
   if (!parts.length) throw new TeiloError('In dieser 3MF-Datei steckt kein druckbares Teil.');
   if (parts.length === 1 && /^Teil \d+$/.test(parts[0].name)) parts[0].name = name;
+  const changes = colourChanges(text('Metadata/custom_gcode_per_layer.xml'));
+  if (changes.length) notes.push(`Diese Datei wechselt die Farbe nach Höhe, bei ${changes.join(', ')}. Teile sie dort mit „Schneiden“, waagerecht.`);
+  if ([...docs.values()].some((d) => d.textured)) notes.push('Die Farben stecken in einem Bild auf der Oberfläche. Das kann Teilo nicht lesen. Male sie mit „Bemalen“ auf.');
   if (skipped) notes.push('Modifikatoren, Negativ-Teile und Stützen aus der Datei wurden weggelassen.');
   return { parts, colors: DEFAULT_COLORS.map((c, i) => colors[i] ?? c), notes };
 }
 
 const MANY = 'Das Modell hat mehr als 16 Farben. Ähnliche Farben wurden zusammengelegt.';
+
+/** Heights at which the slicer switches filament. */
+function colourChanges(xml?: string): string[] {
+  const at = new Set<number>();
+  scanXml(xml ?? '', (n, a) => {
+    if (n === 'layer' && (a.type === '0' || a.type === '2' || a.gcode === 'tool_change') && +a.top_z > 0) at.add(Math.round(+a.top_z * 100) / 100);
+  }, () => {});
+  const l = [...at].sort((x, y) => x - y).map((z) => `${String(z).replace('.', ',')} mm`);
+  return l.length > 5 ? [...l.slice(0, 5), 'weiteren Höhen'] : l;
+}
 
 function readColors(project?: string, prusa?: string): string[] {
   try {
@@ -219,10 +250,11 @@ function readColors(project?: string, prusa?: string): string[] {
   return m ? m[1].split(';').slice(0, MAX_SLOT).map((x, i) => hex(x) ?? DEFAULT_COLORS[i]) : [];
 }
 
-function nearest(c: string, list: string[]): number {
+/** Slot of the most similar colour, 0 if none is within `limit`. */
+function nearest(c: string, list: string[], limit = Infinity): number {
   const rgb = (s: string) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
   const a = rgb(c);
-  let best = 0, dist = Infinity;
+  let best = -1, dist = limit ** 2;
   list.forEach((x, i) => {
     const d = rgb(x).reduce((s, v, k) => s + (v - a[k]) ** 2, 0);
     if (d < dist) { dist = d; best = i; }

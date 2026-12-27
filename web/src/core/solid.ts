@@ -12,10 +12,12 @@ export async function initSolid(wasmUrl?: string): Promise<void> {
   wasm = m;
 }
 
+export const kernel = () => wasm;
+
 export interface Result { parts: Part[]; notes: string[] }
 export interface ColorOptions { /** 0 = colour with the largest area */ base: number; depth: number; clearance: number }
 
-interface Body { solid: Manifold; pos: Float32Array; tri: Uint32Array; paint: Uint8Array | null; id: number; repaired: boolean }
+export interface Body { solid: Manifold; pos: Float32Array; tri: Uint32Array; paint: Uint8Array | null; id: number; repaired: boolean }
 
 const LEAKY = 'hat Löcher, die sich nicht automatisch schließen lassen. Bitte repariere das Modell zuerst im Slicer.';
 
@@ -127,7 +129,7 @@ function triangulateLoop(pos: Float32Array, loop: number[]): number[] {
   return out;
 }
 
-function toBody(part: Part): Body {
+export function toBody(part: Part): Body {
   const usable = (_: number, a: number, b: number, c: number) => a !== b && b !== c && c !== a;
   let { mesh, paint }: { mesh: Mesh; paint: Uint8Array | null } = filterFaces(weld(part.pos, part.tri), part.paint, usable);
   let open = openEdges(mesh.tri), repaired = false;
@@ -177,7 +179,7 @@ function build(m: Mesh, id: number, name: string): Manifold {
 }
 
 /** source: body whose paint is carried over by face id */
-function toPart(solid: Manifold, from: Part, name: string, slot: number, source?: Body): Part {
+export function toPart(solid: Manifold, from: Part, name: string, slot: number, source?: Body): Part {
   const m = solid.getMesh();
   const map = Uint32Array.from({ length: m.vertProperties.length / m.numProp }, (_, i) => i);
   m.mergeFromVert?.forEach((v, i) => { map[v] = m.mergeToVert[i]; });
@@ -366,9 +368,9 @@ function widen(solid: Manifold, l: Layer, gap: number): Manifold {
     const c = Math.max(0.5, Math.min(...s.map((x) => x[0] * m[0] + x[1] * m[1] + x[2] * m[2])));
     out.set(v, [(m[0] * gap) / c, (m[1] * gap) / c, (m[2] * gap) / c]);
   }
-  const pieces: Manifold[] = [solid];
+  // The deeper copy already contains the layer itself; fewer near-identical surfaces make this much faster.
   const grown = new wasm.Manifold(new wasm.Mesh({ numProp: 3, vertProperties: deep, triVerts: l.tri }));
-  if (grown.status() === 'NoError') pieces.push(grown);
+  const usable = grown.status() === 'NoError', pieces: Manifold[] = [usable ? grown : solid];
   for (const [a, b] of l.border) {
     const pts: V[] = [];
     for (const v of [a, b]) {
@@ -379,7 +381,16 @@ function widen(solid: Manifold, l: Layer, gap: number): Manifold {
     const h = wasm.Manifold.hull(pts);
     if (h.isEmpty()) h.delete(); else pieces.push(h);
   }
+  // Joining the many small wedges first, on their own, is faster than all at once.
+  if (pieces.length > 2) {
+    const wedges = pieces.splice(1), rim = wasm.Manifold.union(wedges);
+    rim.numTri();
+    wedges.forEach((w) => w.delete());
+    pieces.push(rim);
+  }
   const all = wasm.Manifold.union(pieces);
-  pieces.slice(1).forEach((p) => p.delete());
+  all.numTri(); // evaluate before the pieces go
+  pieces.forEach((p) => { if (p !== solid) p.delete(); });
+  if (!usable) grown.delete();
   return all;
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { bounds } from './core/mesh';
+import type { Dab } from './core/brush';
 import { Part } from './core/types';
 
 export interface Plane { normal: THREE.Vector3; point: THREE.Vector3 }
@@ -15,7 +16,12 @@ export class Viewer {
   private cut: THREE.Mesh;
   private queued = false;
   private cutSize = 1;
-  onPick: (id: number | null) => void = () => {};
+  onPick: (id: number | null, face: number) => void = () => {};
+  /** While set, a finger on the model paints instead of turning the view. */
+  brush: { radius: number; color: string } | null = null;
+  onStroke: (id: number, dabs: Dab[]) => void = () => {};
+  private dabs: THREE.InstancedMesh | null = null;
+  private apart = 0;
   /** Called with the distance in mm the plane was dragged along its normal. */
   onDragPlane: (mm: number) => void = () => {};
 
@@ -67,11 +73,30 @@ export class Viewer {
     const el = this.renderer.domElement;
     let start: { x: number; y: number; t: number } | null = null;
     let drag: { id: number; x: number; y: number; dir: THREE.Vector2 } | null = null;
+    let stroke: { pointer: number; id: number; mesh: THREE.Object3D; dabs: Dab[] } | null = null;
     const active = new Set<number>();
+    const hits = (e: PointerEvent, on = [...this.meshes.values()].map((m) => m.mesh as THREE.Object3D).filter((m) => m.visible)) => this.ray(e).intersectObjects(on, false)[0];
+    const dab = (e: PointerEvent, h = hits(e, stroke ? [stroke.mesh] : [])) => {
+      if (!stroke || !h?.face) return;
+      const p = h.point.clone().sub(stroke.mesh.position), last = stroke.dabs[stroke.dabs.length - 1];
+      if (last && p.distanceTo(new THREE.Vector3(...last.p)) < this.brush!.radius / 4) return;
+      stroke.dabs.push({ p: p.toArray(), n: h.face.normal.toArray() });
+      this.preview(h.point, h.face.normal, stroke.dabs.length);
+    };
+    const endStroke = () => { stroke = null; this.controls.enabled = true; this.preview(null); };
     // Capture phase: decides before OrbitControls sees the event.
     el.addEventListener('pointerdown', (e) => {
       active.add(e.pointerId);
       start = active.size === 1 ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+      if (stroke) return endStroke(); // second finger: not a stroke after all
+      if (this.brush && active.size === 1) {
+        const h = hits(e);
+        if (!h) return;
+        stroke = { pointer: e.pointerId, id: h.object.userData.id, mesh: h.object, dabs: [] };
+        this.controls.enabled = false;
+        el.setPointerCapture(e.pointerId);
+        return dab(e, h);
+      }
       if (!this.cut.visible || active.size > 1) { if (drag) { drag = null; this.controls.enabled = true; } return; }
       if (!this.ray(e).intersectObject(this.cut, false).length) return;
       // Screen direction and length of one millimetre along the normal.
@@ -84,6 +109,7 @@ export class Viewer {
       el.setPointerCapture(e.pointerId);
     }, true);
     el.addEventListener('pointermove', (e) => {
+      if (stroke?.pointer === e.pointerId) return dab(e);
       if (drag?.id !== e.pointerId) return;
       const d = new THREE.Vector2(e.clientX - drag.x, e.clientY - drag.y);
       drag.x = e.clientX; drag.y = e.clientY;
@@ -91,11 +117,17 @@ export class Viewer {
     });
     const end = (e: PointerEvent) => {
       active.delete(e.pointerId);
+      if (stroke?.pointer === e.pointerId) {
+        const s = stroke;
+        endStroke(); start = null;
+        if (e.type === 'pointerup' && s.dabs.length) this.onStroke(s.id, s.dabs);
+        return;
+      }
       const wasDrag = drag?.id === e.pointerId;
       if (wasDrag) { drag = null; this.controls.enabled = true; }
       if (e.type === 'pointerup' && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8 && e.timeStamp - start.t < 400) {
-        const hit = this.ray(e).intersectObjects([...this.meshes.values()].map((m) => m.mesh).filter((m) => m.visible), false)[0];
-        this.onPick(hit ? (hit.object.userData.id as number) : null);
+        const hit = hits(e);
+        this.onPick(hit ? (hit.object.userData.id as number) : null, hit?.faceIndex ?? 0);
       }
       start = null;
     };
@@ -110,7 +142,7 @@ export class Viewer {
       const used = p.paint ? colors.join() : colors[p.slot - 1];
       const look = `${p.slot}|${used}`;
       let m = this.meshes.get(p.id);
-      if (m && (m.look !== look || m.part.pos !== p.pos)) { this.remove(p.id, m.mesh); m = undefined; }
+      if (m && (m.look !== look || m.part.pos !== p.pos || m.part.paint !== p.paint)) { this.remove(p.id, m.mesh); m = undefined; }
       if (!m) {
         const mesh = build(p, colors);
         mesh.userData.id = p.id;
@@ -124,6 +156,38 @@ export class Viewer {
       mat.opacity = dim ? 0.35 : 1;
       mat.needsUpdate = true;
     }
+    this.explode(this.apart);
+  }
+
+  /** Moves the parts away from their common centre, for viewing only. */
+  explode(f: number) {
+    this.apart = f;
+    const all = [...this.meshes.values()], mid = (p: { pos: Float32Array }[]) => { const b = bounds(p); return b.min.map((x, i) => (x + b.max[i]) / 2); };
+    const c = f && all.length > 1 ? mid(all.map((m) => m.part)) : null;
+    for (const m of all) {
+      if (!c) { m.mesh.position.set(0, 0, 0); continue; }
+      const k = (m.mesh.userData.mid ??= mid([m.part])) as number[];
+      m.mesh.position.set((k[0] - c[0]) * f, (k[1] - c[1]) * f, (k[2] - c[2]) * f);
+    }
+    this.draw();
+  }
+
+  /** Shows the running stroke as discs until it becomes paint. */
+  private preview(at: THREE.Vector3 | null, normal?: THREE.Vector3, count = 0) {
+    if (!at) {
+      if (this.dabs) { this.scene.remove(this.dabs); this.dabs.geometry.dispose(); (this.dabs.material as THREE.Material).dispose(); this.dabs.dispose(); this.dabs = null; }
+      return this.draw();
+    }
+    const max = 600, { radius, color } = this.brush!;
+    if (!this.dabs) {
+      this.dabs = new THREE.InstancedMesh(new THREE.CircleGeometry(radius, 28), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), max);
+      this.dabs.frustumCulled = false;
+      this.scene.add(this.dabs);
+    }
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal!);
+    this.dabs.setMatrixAt((count - 1) % max, new THREE.Matrix4().compose(at.clone().addScaledVector(normal!, radius * 0.02), q, new THREE.Vector3(1, 1, 1)));
+    this.dabs.count = Math.min(count, max);
+    this.dabs.instanceMatrix.needsUpdate = true;
     this.draw();
   }
 

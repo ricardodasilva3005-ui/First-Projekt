@@ -5,6 +5,8 @@ Android-App, die 3D-Modelle in druckbare Teile zerlegt. Arbeitet komplett offlin
 - Öffnet 3MF, STL und OBJ
 - Teilt bemalte Modelle nach Farbe, mit einstellbarer Farbtiefe und Spiel
 - Schneidet mit einer frei drehbaren Ebene
+- Setzt Zapfen mit passenden Löchern oder lose Dübel zwischen Teile
+- Bemalt Modelle ohne Farben (Fläche füllen, Pinsel) und trennt lose Stücke
 - Speichert 3MF mit Filamentnummern für Anycubic Slicer Next, oder STL
 
 ## Aufbau

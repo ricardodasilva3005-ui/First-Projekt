@@ -43,8 +43,11 @@ h2 { font-size: 21px; font-weight: 600; line-height: 1.2; overflow: hidden; text
 .actions .plain { padding: 0 12px; }
 .tools { display: grid; grid-template-columns: 1fr 1fr; }
 .tools .tool { padding: 0 8px; }
-.tools .main, .tools .hint { grid-column: 1 / -1; }
-.tools .hint { margin: 0 0 2px; }
+.tools .main { grid-column: 1 / -1; }
+.wide { width: 100%; margin-bottom: 14px; }
+.note { font-weight: 600; font-size: 17px; margin: 4px 0 10px; }
+.apart { position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: 12px; display: flex; align-items: center; gap: 10px; background: var(--sheet); border-radius: 10px; padding: 0 14px; font-weight: 500; font-size: 15px; }
+.apart input { width: 130px; height: 44px; margin: 0; accent-color: var(--petrol); }
 
 .parts { list-style: none; padding: 0 8px 8px 10px; }
 .parts li { display: flex; align-items: center; border-radius: 12px; }
@@ -69,6 +72,7 @@ legend { font-weight: 500; padding: 0; margin-bottom: 6px; }
 .spools > div { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -5px; }
 .spools label { padding: 5px; border-radius: 50%; border: 3px solid transparent; }
 .spools label:has(:checked) { border-color: var(--petrol); }
+.strip > div { position: relative; flex-wrap: nowrap; overflow-x: auto; margin: 0 -18px; padding: 0 13px; scrollbar-width: none; }
 .rows label { display: flex; padding: 10px 12px; border-radius: 10px; border: 2px solid var(--line); margin-bottom: 8px; }
 .rows label:has(:checked) { border-color: var(--petrol); background: var(--petrol-tint); }
 .rows b { display: block; font-weight: 600; } .rows small { font-size: 14.5px; color: var(--soft); }

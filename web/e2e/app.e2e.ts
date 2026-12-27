@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { preview, PreviewServer } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { readModel } from '../src/core/read';
+import { initSolid, splitByColor } from '../src/core/solid';
 import { write3mf, writeStl } from '../src/core/write';
 import { Part } from '../src/core/types';
 import { openEdges, sphere, volume } from '../tests/helpers';
@@ -25,6 +26,7 @@ function figure(): Part {
 const file = () => ({ name: 'Eierkopf.3mf', mimeType: 'model/3mf', buffer: Buffer.from(write3mf('Eierkopf', [figure()], false)) });
 
 beforeAll(async () => {
+  await initSolid();
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   server = await preview({ preview: { port: 4179 } });
   url = 'http://localhost:4179/';
@@ -61,7 +63,8 @@ test.each(FOLDS)('open, split, cut, undo, save (%s)', async (n, size) => {
   await t.tap('Nach Farbe teilen');
   await t.shot(`${n}-3-farbe`);
   await t.tap('Teilen');
-  await expect.poll(() => t.page.locator('.parts li').count()).toBe(4);
+  await expect.poll(() => t.page.locator('.parts li').count(), { timeout: 15000 }).toBe(4);
+  await t.page.getByText(/\d Zapfen gesetzt/).waitFor();
   await t.shot(`${n}-4-geteilt`);
   await t.tap(/^Eierkopf \d/);
   await t.tap('Schneiden');
@@ -81,7 +84,7 @@ test.each(FOLDS)('open, split, cut, undo, save (%s)', async (n, size) => {
   expect(s.name).toBe('Eierkopf Teilo.3mf');
   expect(m.parts.map((p) => p.slot).sort()).toEqual([2, 3, 4, 4, 6]);
   const f = figure();
-  expect(Math.abs(m.parts.reduce((a, p) => a + volume(p), 0) / volume(f) - 1)).toBeLessThan(1e-3);
+  expect(Math.abs(m.parts.reduce((a, p) => a + volume(p), 0) / volume(f) - 1)).toBeLessThan(0.03); // clearance
   m.parts.forEach((p) => expect(openEdges(p.tri)).toBe(0));
   await t.page.getByRole('button', { name: /Filament 6, ändern/ }).click();
   await t.shot(`${n}-7-spulen`);
@@ -100,7 +103,9 @@ test.each(FOLDS)('open, split, cut, undo, save (%s)', async (n, size) => {
 test('stl has no colours; dragging the plane, sharing, broken files, back key', async () => {
   const t = await start(FOLDS[0][1]);
   await t.load({ name: 'Kugel.stl', mimeType: 'model/stl', buffer: Buffer.from(writeStl({ ...figure(), paint: null })) });
-  expect(await t.page.getByRole('button', { name: 'Nach Farbe teilen' }).isDisabled()).toBe(true);
+  await t.tap('Nach Farbe teilen');
+  await t.page.getByText('sind keine Farben gespeichert').waitFor();
+  await t.tap('Zurück');
   await t.tap('Schneiden');
   const field = t.page.getByRole('textbox', { name: 'Höhe über dem Boden' });
   const before = parseFloat((await field.inputValue()).replace(',', '.'));
@@ -139,5 +144,62 @@ test('file handed over by another app; cancelling keeps the model', async () => 
   await expect.poll(() => t.page.locator('.busy').isHidden()).toBe(true);
   await t.tap('Teilen');
   await expect.poll(() => t.page.locator('.parts li').count(), { timeout: 15000 }).toBe(4);
+  expect(t.errors).toEqual([]);
+}, 60000);
+
+test.each(FOLDS)('no colours: paint, split, connect (%s)', async (n, size) => {
+  const t = await start(size);
+  await t.load({ name: 'Kugel.stl', mimeType: 'model/stl', buffer: Buffer.from(writeStl({ ...figure(), paint: null })) });
+  await t.tap('Nach Farbe teilen');
+  await t.shot(`${n}-10-ohne-farbe`);
+  await t.tap('Bemalen');
+  await t.page.getByText('Pinsel', { exact: true }).click();
+  await t.page.getByRole('textbox', { name: 'Pinselgröße' }).fill('12');
+  await t.page.getByRole('textbox', { name: 'Pinselgröße' }).press('Enter');
+  const b = (await t.page.locator('.view').boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height * 0.5;
+  await t.page.mouse.move(x - 30, y);
+  await t.page.mouse.down();
+  await t.page.mouse.move(x + 30, y - 10, { steps: 8 });
+  await t.shot(`${n}-11-pinsel`);
+  await t.page.mouse.up();
+  await t.shot(`${n}-12-bemalt`);
+  await t.tap('Rückgängig');
+  await t.page.getByRole('heading', { name: 'Bemalen' }).waitFor();
+  await t.tap('Wiederholen');
+  await t.tap('Nach Farbe teilen');
+  await t.shot(`${n}-13-teilen`);
+  await t.tap('Teilen');
+  await expect.poll(() => t.page.locator('.parts li').count(), { timeout: 15000 }).toBe(2);
+  await t.shot(`${n}-14-fertig`);
+  await t.tap(/^Kugel \d/);
+  await t.tap('Schneiden');
+  await t.page.getByText('Dübel', { exact: true }).click();
+  await t.tap('Schneiden');
+  await expect.poll(() => t.page.locator('.parts li').count(), { timeout: 15000 }).toBeGreaterThan(3);
+  await t.page.getByRole('button', { name: /^Dübel 1 \d/ }).waitFor();
+  await t.shot(`${n}-15-duebel`);
+  await t.tap('Zapfen setzen');
+  await t.shot(`${n}-16-zapfen`);
+  await t.tap('Zurück');
+  await t.tap('Speichern');
+  await t.tap('Speichern');
+  const s = await t.saved(), m = readModel(s.name, s.data);
+  m.parts.forEach((p) => expect(openEdges(p.tri)).toBe(0));
+  expect(await t.page.evaluate(() => [...document.querySelectorAll('.panel *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).length)).toBe(0);
+  expect(t.errors).toEqual([]);
+  expect(t.outside).toEqual([]);
+}, 60000);
+
+test('colours that are separate parts already: explained, and pins can be added', async () => {
+  const t = await start(FOLDS[0][1]);
+  const parts = splitByColor(figure(), { base: 0, depth: 2, clearance: 0 }).parts.map((p, i) => ({ ...p, id: i + 1 }));
+  await t.load({ name: 'Getrennt.3mf', mimeType: 'model/3mf', buffer: Buffer.from(write3mf('Getrennt', parts, false)) });
+  await t.tap('Nach Farbe teilen');
+  await t.page.getByText('schon ein eigenes Teil').waitFor();
+  await t.shot('zu-17-schon-getrennt');
+  await t.page.locator('.scroll').getByRole('button', { name: 'Zapfen setzen' }).click();
+  await t.tap('Setzen');
+  await t.page.getByText(/Zapfen gesetzt/).waitFor({ timeout: 15000 });
+  await t.shot('zu-18-verbunden');
   expect(t.errors).toEqual([]);
 }, 60000);

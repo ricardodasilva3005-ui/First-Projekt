@@ -4,6 +4,8 @@ import '@fontsource/barlow/latin-600.css';
 import './style.css';
 import * as THREE from 'three';
 import { bounds } from './core/mesh';
+import { brush, fill } from './core/brush';
+import type { ConnectOptions } from './core/connect';
 import { slotAreas } from './core/area';
 import { DEFAULT_COLORS, MAX_SLOT, Part } from './core/types';
 import { History } from './history';
@@ -14,7 +16,7 @@ import type { Changes, Format } from './worker';
 
 // ---------- state ----------
 
-type Tool = 'list' | 'color' | 'cut' | 'save' | 'slot' | 'about';
+type Tool = 'list' | 'paint' | 'join' | 'color' | 'cut' | 'save' | 'slot' | 'about';
 const history = new History();
 const S = {
   title: '',
@@ -24,7 +26,12 @@ const S = {
   slotFor: 0,
   nextId: 1,
   saved: null as Part[] | null,
-  color: { base: 0, depth: 2, clearance: 0 },
+  color: { base: 0, depth: 2, clearance: 0.15 },
+  paint: { mode: 'face' as 'face' | 'color' | 'brush', slot: 2, angle: 20, size: 6 },
+  /** Connectors for cutting and splitting by colour; the settings are shared with the separate tool. */
+  withJoin: true,
+  join: { kind: 'pin', shape: 'round', diameter: 5, length: 5, gap: 0.15, count: 2 } as ConnectOptions,
+  apart: 0,
   cut: { axis: 2, at: 0, tilt1: 0, tilt2: 0 },
   format: '3mf-together' as Format,
 };
@@ -108,7 +115,9 @@ const picker = h('input', { type: 'file', class: 'file', 'aria-label': 'Modell �
 document.getElementById('app')!.append(h('main', {}, view, panel), picker, toast, busy);
 const viewer = new Viewer(view);
 const emblem = h('img', { class: 'emblem', src: './spule.svg', alt: '' });
-view.append(bar, emblem);
+const spreader = h('input', { type: 'range', min: 0, max: 1.2, step: 0.02, value: 0, oninput: () => { S.apart = +spreader.value; viewer.explode(S.apart); } });
+const spreadBox = h('label', { class: 'apart' }, 'Auseinander', spreader);
+view.append(bar, emblem, spreadBox);
 
 let toastTimer = 0;
 function say(text: string, error = false) {
@@ -156,6 +165,7 @@ async function open(name: string, read: () => Promise<Uint8Array>) {
   S.title = name.replace(/\.[^.]*$/, '') || 'Modell';
   S.colors = m.colors;
   S.selected.clear();
+  S.apart = 0;
   S.nextId = 1;
   history.reset(m.parts.map((p) => ({ ...p, id: S.nextId++ })));
   S.saved = parts();
@@ -173,11 +183,16 @@ async function change(text: string, f: (t: Part[]) => Promise<Changes>) {
   const by = new Map(r.replaced.map((x) => [t[x.index].id, x.parts]));
   const fresh = new Set<number>();
   const next = parts().flatMap((p) => by.get(p.id)?.map((n) => { fresh.add(S.nextId); return { ...n, id: S.nextId++ }; }) ?? [p]);
+  next.push(...(r.added ?? []).map((n) => ({ ...n, id: S.nextId++ })));
   history.push(next);
+  if (S.apart < 0.5) S.apart = 0.5;
+  if (r.placed) S.format = '3mf-separate';
   S.selected.clear();
   S.tool = 'list';
   render();
-  say([`${plural(r.replaced.length, 'Teil', 'Teile')} in ${fresh.size} geteilt.`, ...r.notes].join(' '));
+  say([
+    fresh.size > r.replaced.length && `${plural(r.replaced.length, 'Teil', 'Teile')} in ${fresh.size} geteilt.`,
+    r.placed && (S.join.kind === 'pin' ? `${r.placed} Zapfen gesetzt.` : `${plural(r.placed, 'Dübel', 'Dübel')} mit Löchern gesetzt.`), ...r.notes].filter((x) => x).join(' '));
 }
 
 async function save(share: boolean) {
@@ -230,12 +245,23 @@ viewer.onDragPlane = (mm) => {
   moveCutField?.(S.cut.at);
   showCut();
 };
-viewer.onPick = (id) => {
+viewer.onPick = (id, face) => {
+  if (S.tool === 'paint') {
+    const p = parts().find((x) => x.id === id);
+    if (p) painted(p, fill(p, face, S.paint.slot, S.paint.mode === 'color' ? null : S.paint.angle));
+    return;
+  }
   if (S.tool === 'about' || S.tool === 'slot') return;
   if (id === null) { if (!S.selected.size) return; S.selected.clear(); } else toggle(id);
   if (S.tool === 'cut') resetCut();
   render();
 };
+viewer.onStroke = (id, dabs) => { const p = parts().find((x) => x.id === id)!; painted(p, brush(p, dabs, S.paint.size / 2, S.paint.slot)); };
+function painted(was: Part, now: Part) {
+  if (now === was) return;
+  update(was.id, now, true);
+  render();
+}
 function toggle(id: number) { if (!S.selected.delete(id)) S.selected.add(id); }
 
 // ---------- panels ----------
@@ -259,7 +285,6 @@ function startPanel() {
 
 function listPanel() {
   const all = parts();
-  const multi = targets().some((p) => p.paint);
   return [
     h('header', {}, h('h2', { tabindex: -1 }, S.title),
       h('p', { class: 'scope' }, S.selected.size ? `${plural(S.selected.size, 'Teil', 'Teile')} ausgewählt` : plural(all.length, 'Teil', 'Teile'),
@@ -272,13 +297,72 @@ function listPanel() {
         iconButton(p.visible ? 'eye' : 'hidden', p.visible ? `${p.name} ausblenden` : `${p.name} einblenden`, () => { S.selected.delete(p.id); update(p.id, { visible: !p.visible }, false); render(); }));
     })),
     h('div', { class: 'tools' },
-      !multi && !history.canUndo && h('p', { class: 'hint' }, 'Zum Teilen nach Farbe braucht das Modell aufgemalte Farben. STL-Dateien haben keine.'),
-      h('button', { class: 'tool', disabled: !multi, onclick: () => go('color') }, 'Nach Farbe teilen'),
+      h('button', { class: 'tool', onclick: () => go('color') }, 'Nach Farbe teilen'),
       h('button', { class: 'tool', onclick: () => go('cut') }, 'Schneiden'),
+      h('button', { class: 'tool', onclick: () => go('paint') }, 'Bemalen'),
+      h('button', { class: 'tool', onclick: () => go('join') }, 'Zapfen setzen'),
       h('button', { class: 'main', onclick: () => go('save') }, 'Speichern'))];
 }
 
+/** Fields for pins and dowels. `optional` offers to go without. */
+function joinFields(optional: boolean): Child[] {
+  const j = S.join, on = !optional || S.withJoin;
+  const kinds: ['pin' | 'dowel' | 'none', string][] = [['pin', 'Zapfen'], ['dowel', 'Dübel']];
+  if (optional) kinds.push(['none', 'Keine']);
+  return [
+    choice('Verbindung', on ? j.kind : 'none', kinds, (v) => { S.withJoin = v !== 'none'; if (v !== 'none') j.kind = v; render(); }, 'segments'),
+    on && h('p', { class: 'hint' }, j.kind === 'pin' ? 'Ein Teil bekommt den Zapfen, das andere das passende Loch.' : 'Beide Teile bekommen Löcher. Die Dübel werden eigene Teile und einzeln gedruckt.'),
+    on && choice('Form', j.shape, [['round', 'Rund'], ['square', 'Viereck'], ['triangle', 'Dreieck']], (v) => (j.shape = v), 'segments'),
+    on && amount('Durchmesser', 'mm', { min: 2, max: 20, step: 0.5, value: j.diameter }, (v) => (j.diameter = v)).el,
+    on && amount('Länge', 'mm', { min: 2, max: 20, step: 0.5, value: j.length }, (v) => (j.length = v)).el,
+    on && amount('Anzahl je Verbindung', '', { min: 1, max: 6, step: 1, value: j.count }, (v) => (j.count = Math.round(v))).el,
+    on && amount('Spiel im Loch', 'mm', { min: 0, max: 0.5, step: 0.05, value: j.gap }, (v) => (j.gap = v)).el,
+    on && h('p', { class: 'hint' }, 'Eng 0,1. Normal 0,15. Locker 0,25. Mach vor dem großen Druck eine kleine Probe. Wo wenig Platz ist, werden die Verbinder automatisch kleiner.'),
+  ];
+}
+
+function joinPanel() {
+  const t = targets();
+  return toolPanel('Zapfen setzen', [
+    t.length < 2 && h('p', { class: 'note' }, 'Dafür braucht es mindestens zwei Teile, die sich berühren. Teile das Modell zuerst nach Farbe oder mit „Schneiden“.'),
+    ...joinFields(false),
+  ], [h('button', { class: 'main', disabled: t.length < 2, onclick: () => change('Verbinder werden gesetzt', (p) => run('join', { parts: p, options: { ...S.join } })) }, 'Setzen')]);
+}
+
+function paintPanel() {
+  const q = S.paint;
+  return toolPanel('Bemalen', [
+    choice('Farbe', q.slot, S.colors.map((_, i): [number, Node] => [i + 1, spool(i + 1)]), (v) => { q.slot = v; showBrush(); }, 'spools strip'),
+    choice('Werkzeug', q.mode, [['face', 'Fläche'], ['brush', 'Pinsel'], ['color', 'Farbe']], (v) => { q.mode = v; render(); }, 'segments'),
+    h('p', { class: 'hint' }, { face: 'Tippe auf das Modell. Gefüllt wird bis zur nächsten Kante.', brush: 'Male mit einem Finger auf dem Modell. Zum Drehen neben dem Modell ansetzen, zum Zoomen zwei Finger nehmen.', color: 'Tippe auf eine Farbe. Der ganze zusammenhängende Bereich wird umgefärbt.' }[q.mode]),
+    q.mode === 'face' && amount('Kante ab', '°', { min: 2, max: 80, step: 1, value: q.angle }, (v) => (q.angle = v)).el,
+    q.mode === 'face' && h('p', { class: 'hint' }, 'Wird zu viel gefüllt, nimm einen kleineren Wert. Wird zu wenig gefüllt, einen größeren.'),
+    q.mode === 'brush' && amount('Pinselgröße', 'mm', { min: 0.5, max: 40, step: 0.5, value: q.size }, (v) => { q.size = v; showBrush(); }).el,
+  ], [h('button', { class: 'main', onclick: () => go('color') }, 'Nach Farbe teilen')]);
+}
+function showBrush() {
+  viewer.brush = S.tool === 'paint' && S.paint.mode === 'brush' ? { radius: S.paint.size / 2, color: S.colors[S.paint.slot - 1] } : null;
+}
+
+/** Splitting by colour without paint: say why and lead on. */
+function noPaintPanel() {
+  const t = targets(), split = new Set(t.map((p) => p.slot)).size > 1;
+  return toolPanel('Nach Farbe teilen', split ? [
+    h('p', { class: 'note' }, 'Hier ist jede Farbe schon ein eigenes Teil. Du musst nichts mehr teilen.'),
+    h('p', {}, 'Du kannst die Teile mit Zapfen verbinden oder unter „Speichern“ einzeln ablegen.'),
+    h('button', { class: 'tool wide', onclick: () => go('join') }, 'Zapfen setzen'),
+    h('button', { class: 'tool wide', onclick: () => go('save') }, 'Speichern'),
+  ] : [
+    h('p', { class: 'note' }, 'In diesem Modell sind keine Farben gespeichert.'),
+    h('p', {}, 'Male sie auf, dann teilt Teilo das Modell genau an den Farbgrenzen.'),
+    h('button', { class: 'tool wide', onclick: () => go('paint') }, 'Bemalen'),
+    h('p', {}, 'Oder besteht das Modell aus mehreren losen Stücken, zum Beispiel Körper und Augen? Dann trenne sie.'),
+    h('button', { class: 'tool wide', onclick: () => change('Lose Stücke werden getrennt', (p) => run('pieces', { parts: p })) }, 'Lose Stücke trennen'),
+  ], []);
+}
+
 function colorPanel() {
+  if (!targets().some((p) => p.paint)) return noPaintPanel();
   const sum = new Map<number, number>();
   for (const p of targets()) for (const a of slotAreas(p)) sum.set(a.slot, (sum.get(a.slot) ?? 0) + a.area);
   const slots = [...sum].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
@@ -288,9 +372,10 @@ function colorPanel() {
     h('p', { class: 'hint' }, 'Der Grundkörper bleibt massiv. Alle anderen Farben werden eigene Teile, die genau hineinpassen.'),
     amount('Farbtiefe', 'mm', { min: 0.4, max: 10, step: 0.2, value: S.color.depth }, (v) => (S.color.depth = v)).el,
     h('p', { class: 'hint' }, 'So dick wird jedes Farbteil. An dünnen Wänden automatisch weniger.'),
-    amount('Spiel', 'mm', { min: 0, max: 0.5, step: 0.05, value: S.color.clearance }, (v) => (S.color.clearance = v)).el,
-    h('p', { class: 'hint' }, '0 für Mehrfarbdruck in einem Stück. Etwa 0,15 bis 0,2, wenn du die Teile einzeln druckst und einklebst.'),
-  ], [h('button', { class: 'main', onclick: () => change('Modell wird nach Farbe geteilt', (t) => run('color', { parts: t, options: { ...S.color } })) }, 'Teilen')]);
+    amount('Spiel rundum', 'mm', { min: 0, max: 0.5, step: 0.05, value: S.color.clearance }, (v) => (S.color.clearance = v)).el,
+    h('p', { class: 'hint' }, 'Etwa 0,15, wenn du die Teile einzeln druckst und zusammensteckst. 0 für Mehrfarbdruck in einem Stück, dann auch ohne Verbindung.'),
+    ...joinFields(true),
+  ], [h('button', { class: 'main', onclick: () => change('Modell wird nach Farbe geteilt', (t) => run('color', { parts: t, options: { ...S.color }, join: S.withJoin ? { ...S.join } : null })) }, 'Teilen')]);
 }
 
 function cutPanel() {
@@ -302,9 +387,10 @@ function cutPanel() {
     choice('Schnittrichtung', S.cut.axis, [[2, 'Waagerecht'], [0, 'Seitlich'], [1, 'Vorn/hinten']], (v) => { S.cut.axis = v; resetCut(); render(); }, 'segments'),
     at.el, h('p', { class: 'hint' }, 'Du kannst die orange Ebene auch direkt im Modell ziehen.'),
     tilt('tilt1', 'Neigen'), tilt('tilt2', 'Kippen'),
+    ...joinFields(true),
   ], [h('button', { class: 'main', onclick: () => change('Modell wird geschnitten', (t) => {
     const c = cutPlane();
-    return run('cut', { parts: t, normal: c.normal.toArray(), offset: c.normal.dot(c.point) });
+    return run('cut', { parts: t, normal: c.normal.toArray(), offset: c.normal.dot(c.point), join: S.withJoin ? { ...S.join } : null });
   }) }, 'Schneiden')]);
 }
 
@@ -348,15 +434,17 @@ function aboutPanel() {
 function render() {
   const empty = !parts().length;
   if (empty && S.tool !== 'about') S.tool = 'list';
-  if ((S.tool === 'cut' || S.tool === 'save' || S.tool === 'color') && !targets().length) { S.tool = 'list'; if (!empty) say('Blende zuerst mindestens ein Teil ein.', true); }
+  if ((S.tool === 'cut' || S.tool === 'save' || S.tool === 'color' || S.tool === 'join') && !targets().length) { S.tool = 'list'; if (!empty) say('Blende zuerst mindestens ein Teil ein.', true); }
   document.body.classList.toggle('empty', empty);
   moveCutField = null;
   const scroll = S.tool === panel.dataset.tool ? panel.querySelector('.scroll')?.scrollTop ?? 0 : 0;
   panel.dataset.tool = S.tool;
-  panel.replaceChildren(...((S.tool === 'about' ? aboutPanel() : empty ? startPanel() : { list: listPanel, color: colorPanel, cut: cutPanel, save: savePanel, slot: slotPanel }[S.tool]()) as Child[]).filter((x): x is Node => !!x));
+  panel.replaceChildren(...((S.tool === 'about' ? aboutPanel() : empty ? startPanel() : { list: listPanel, color: colorPanel, paint: paintPanel, join: joinPanel, cut: cutPanel, save: savePanel, slot: slotPanel }[S.tool]()) as Child[]).filter((x): x is Node => !!x));
+  const strip = panel.querySelector('.strip > div'), chosen = strip?.querySelector<HTMLElement>('label:has(:checked)');
+  if (strip && chosen) strip.scrollLeft = chosen.offsetLeft - strip.clientWidth / 2;
   const sc = panel.querySelector('.scroll');
   if (sc) sc.scrollTop = scroll;
-  const step = (f: () => void) => () => { f(); S.selected.clear(); S.tool = 'list'; render(); };
+  const step = (f: () => void) => () => { f(); S.selected.clear(); if (S.tool !== 'paint') S.tool = 'list'; render(); };
   bar.replaceChildren(
     iconButton('open', 'Anderes Modell öffnen', () => picker.click()),
     iconButton('undo', 'Rückgängig', step(() => history.undo()), !history.canUndo),
@@ -364,6 +452,10 @@ function render() {
     iconButton('fit', 'Ganzes Modell zeigen', () => viewer.fit(parts().filter((p) => p.visible))),
     iconButton('info', 'Über Teilo', () => go('about')));
   viewer.show(parts(), S.colors, S.selected);
+  spreadBox.hidden = empty || parts().length < 2 || S.tool === 'cut';
+  spreader.value = String(S.apart);
+  viewer.explode(spreadBox.hidden ? 0 : S.apart);
+  showBrush();
   showCut();
 }
 

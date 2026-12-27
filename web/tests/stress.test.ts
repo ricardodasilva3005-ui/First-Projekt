@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from 'vitest';
 import { cutPart, initSolid, splitByColor } from '../src/core/solid';
+import { connect } from '../src/core/connect';
 import { Part } from '../src/core/types';
 import { readModel } from '../src/core/read';
 import { write3mf } from '../src/core/write';
@@ -31,6 +32,11 @@ test.each([[64, 0], [64, 0.2], [200, 0], [200, 0.2], [700, 0]])('blob n=%i, clea
   process.stderr.write([n, p.tri.length / 3, 'tris', clearance, Math.round(ms), 'ms', ((total - v) / v).toExponential(2), r.notes].join(" ") + "\n");
   r.parts.forEach((x) => expect(openEdges(x.tri)).toBe(0));
   if (!clearance) expect(Math.abs(total - v) / v).toBeLessThan(0.001);
+  const t2 = performance.now();
+  const c = connect(r.parts, { kind: 'pin', shape: 'round', diameter: 5, length: 5, gap: 0.15, count: 2 }, 0);
+  process.stderr.write(`   ${c.placed} Zapfen, ${Math.round(performance.now() - t2)} ms ${c.notes}\n`);
+  expect(c.placed).toBeGreaterThan(0);
+  c.parts.forEach((x) => { expect(openEdges(x.tri)).toBe(0); });
   // What we save must be readable and cuttable again.
   const again = readModel('x.3mf', write3mf('x', r.parts, false));
   for (const x of again.parts) {

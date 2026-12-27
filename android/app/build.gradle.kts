@@ -12,8 +12,8 @@ android {
         applicationId = "app.teilo.mobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     signingConfigs {
         if (keyFile != null) create("teilo") {

@@ -48,6 +48,7 @@ adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", "applicati
 tap("Nach Farbe teilen")
 find("Farbtiefe", contains=True)
 tap("Teilen")
+find("Zapfen gesetzt", contains=True)
 find("3 Teile", contains=True)
 
 adb("shell", "wm", "size", "2184x1968")  # unfold

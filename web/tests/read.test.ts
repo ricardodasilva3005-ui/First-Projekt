@@ -107,3 +107,29 @@ test('unusable files give a readable error', () => {
   ];
   for (const [n, d] of bad) expect(() => readModel(n, d), n).toThrow(TeiloError);
 });
+
+test('slicer project whose colours are stored the standard way', () => {
+  const m = readModel('c.3mf', pack({
+    '3D/3dmodel.model': doc(`<m:colorgroup id="8"><m:color color="#FF0000"/><m:color color="#0000FE"/></m:colorgroup><object id="1" pid="8" pindex="0">${mesh(2, (i) => (i < 2 ? 'pid="8" p1="1"' : ''))}</object>`, '<item objectid="1"/>'),
+    'Metadata/model_settings.config': '<config><object id="1"><metadata key="extruder" value="1"/></object></config>',
+    'Metadata/project_settings.config': '{"filament_colour":["#FF0000","#00FF00","#0000FF"]}',
+  }));
+  expect(m.parts[0].slot).toBe(1);
+  expect(Array.from(m.parts[0].paint!.slice(0, 3))).toEqual([3, 3, 0]); // nearest filament
+});
+
+test('colours behind multiproperties', () => {
+  const m = readModel('c.3mf', simple(
+    `<basematerials id="7"><base name="a" displaycolor="#AA0000"/></basematerials><m:colorgroup id="8"><m:color color="#0000CC"/><m:color color="#00CC00"/></m:colorgroup><m:multiproperties id="9" pids="7 8"><m:multi pindices="0 0"/><m:multi pindices="0 1"/></m:multiproperties><object id="1" pid="9" pindex="0">${mesh(2, (i) => (i < 2 ? 'pid="9" p1="1"' : ''))}</object>`,
+    '<item objectid="1"/>'));
+  const p = m.parts[0], col = (i: number) => m.colors[(p.paint![i] || p.slot) - 1];
+  expect([col(0), col(5)]).toEqual(['#00cc00', '#0000cc']);
+});
+
+test('colour change by height is explained', () => {
+  const m = readModel('h.3mf', pack({
+    '3D/3dmodel.model': doc(`<object id="1">${mesh(2)}</object>`, '<item objectid="1"/>'),
+    'Metadata/custom_gcode_per_layer.xml': '<custom_gcodes_per_layer><plate><layer top_z="1.2" type="2" extruder="2" color="#00FF00" extra="" gcode="tool_change"/></plate></custom_gcodes_per_layer>',
+  }));
+  expect(m.notes.join()).toMatch(/1,2 mm/);
+});
