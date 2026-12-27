@@ -1,6 +1,6 @@
 """Runs the installed app on a connected device or emulator, in airplane mode.
 Usage: python3 android/test/device.py path/to/Teilo.apk"""
-import re, subprocess, sys, time
+import re, subprocess, sys, time, zipfile
 
 def adb(*a, check=True):
     r = subprocess.run(["adb", *a], capture_output=True, text=True)
@@ -11,10 +11,11 @@ def screen():
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", check=False)
     return adb("shell", "cat", "/sdcard/ui.xml", check=False)
 
-def find(text, tries=40, contains=False):
+def find(text, tries=40, contains=False, button=False):
     for _ in range(tries):
         for node in re.findall(r"<node [^>]*>", screen()):
             label = re.search(r' text="([^"]*)"', node)[1] or re.search(r'content-desc="([^"]*)"', node)[1]
+            if button and '.Button"' not in node: continue
             if label == text or (contains and text in label):
                 x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                 print("ok:", text, flush=True)
@@ -25,7 +26,7 @@ def find(text, tries=40, contains=False):
     raise SystemExit(f"Nicht gefunden: {text}")
 
 def tap(text, **k):
-    x, y = find(text, **k)
+    x, y = find(text, button=True, **k)
     adb("shell", "input", "tap", str(x), str(y))
 
 adb("install", "-r", sys.argv[1])
@@ -62,11 +63,21 @@ adb("shell", "input", "keyevent", "BACK")
 find("3 Teile", contains=True)
 tap("Speichern"); time.sleep(1); find("Zurück")
 tap("Speichern")
-for _ in range(20):  # the system's save dialog
-    if "documentsui" in adb("shell", "dumpsys", "activity", "activities", check=False).split("ResumedActivity")[1][:200]: break
-    time.sleep(1)
-subprocess.run("adb exec-out screencap -p > speichern.png", shell=True)
+# The system's save dialog. Its button is called SAVE or Save.
 find("Kugel Teilo.3mf", contains=True)
+subprocess.run("adb exec-out screencap -p > speichern.png", shell=True)
+for node in re.findall(r"<node [^>]*>", screen()):
+    if re.search(r' text="save"', node, re.I) and 'Button"' in node:
+        x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+        adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        break
+else: raise SystemExit("Kein Speichern-Knopf im Systemdialog")
+find("3 Teile", contains=True)
+path = adb("shell", "find /sdcard/ -name 'Kugel Teilo.3mf' 2>/dev/null", check=False).strip().splitlines()
+assert path, "Datei wurde nicht gespeichert"
+adb("pull", path[0], "ergebnis.3mf")
+config = zipfile.ZipFile("ergebnis.3mf").read("Metadata/model_settings.config").decode()
+assert config.count("<part ") == 3, config
 subprocess.run("adb exec-out screencap -p > ende.png", shell=True)
 assert "FATAL EXCEPTION" not in adb("logcat", "-d")
-print("Alles in Ordnung.")
+print("Alles in Ordnung.", path[0])
